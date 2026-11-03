@@ -1,7 +1,9 @@
 from pathlib import Path
 import sqlite3
+import math
 
 DB_PATH = Path(__file__).resolve().parent.parent / "fairset.db"
+
 
 def create_database():
     with sqlite3.connect(DB_PATH) as connection:
@@ -84,4 +86,230 @@ def create_database():
                     REFERENCES players(id)
             )
         """)
+
+
+POSITIONS = {"SETTER", "OUTSIDE", "MIDDLE", "OPPOSITE", "LIBERO"}
+
+def add_player(name, primary_position, declared_level, secondary_position=None):
+    name = name.strip()
+
+    if not name:
+        raise ValueError("Ім'я не може бути порожнім.")
+
+    if primary_position not in POSITIONS:
+        raise ValueError("Невідома основна позиція.")
+
+    if secondary_position is not None and secondary_position not in POSITIONS:
+        raise ValueError("Невідома додаткова позиція.")
+
+    if secondary_position == primary_position:
+        raise ValueError("Додаткова позиція має відрізнятися від основної.")
+
+    if type(declared_level) is not int or not 1 <= declared_level <= 10:
+        raise ValueError("Рівень має бути цілим числом від 1 до 10.")
+
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        with connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO players (
+                    name,
+                    primary_position,
+                    secondary_position,
+                    declared_level,
+                    mu,
+                    sigma
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    name,
+                    primary_position,
+                    secondary_position,
+                    declared_level,
+                    declared_level * 10,
+                    8,
+                ),
+            )
+            return cursor.lastrowid
+    finally:
+        connection.close()
+
+
+def get_players():
+    connection = sqlite3.connect(DB_PATH)
+    connection.row_factory = sqlite3.Row
+
+    try:
+        rows = connection.execute("""
+            SELECT
+                id,
+                name,
+                primary_position,
+                secondary_position,
+                declared_level,
+                mu,
+                sigma,
+                games,
+                wins,
+                losses
+            FROM players
+            ORDER BY id
+        """).fetchall()
+
+        return [dict(row) for row in rows]
+    finally:
+        connection.close()
+
+
+def update_player_stats(player_id, mu, sigma, games, wins, losses):
+    if type(player_id) is not int or player_id < 1:
+        raise ValueError("Некоректний id гравця.")
+
+    if isinstance(mu, bool) or not isinstance(mu, (int, float)) or not math.isfinite(mu):
+        raise ValueError("μ має бути скінченним числом.")
+
+    if (
+        isinstance(sigma, bool)
+        or not isinstance(sigma, (int, float))
+        or not math.isfinite(sigma)
+        or sigma < 2
+    ):
+        raise ValueError("σ має бути числом не менше 2.")
+
+    if any(type(value) is not int or value < 0 for value in (games, wins, losses)):
+        raise ValueError("Статистика має містити невід'ємні цілі числа.")
+
+    if wins + losses != games:
+        raise ValueError("Кількість перемог і поразок має дорівнювати кількості ігор.")
+
+    connection = sqlite3.connect(DB_PATH)
+
+    try:
+        with connection:
+            cursor = connection.execute(
+                """
+                UPDATE players
+                SET mu = ?, sigma = ?, games = ?, wins = ?, losses = ?
+                WHERE id = ?
+                """,
+                (mu, sigma, games, wins, losses, player_id),
+            )
+
+            if cursor.rowcount != 1:
+                raise LookupError(f"Гравця з id {player_id} не знайдено.")
+
+        return True
+    finally:
+        connection.close()
+
+
+def save_match(winner, p_a, participants, played_at=None):
+    if winner not in {"A", "B"}:
+        raise ValueError("Переможець має бути 'A' або 'B'.")
+
+    if (
+        isinstance(p_a, bool)
+        or not isinstance(p_a, (int, float))
+        or not math.isfinite(p_a)
+        or not 0 <= p_a <= 1
+    ):
+        raise ValueError("Ймовірність p_a має бути числом від 0 до 1.")
+
+    if not isinstance(participants, list) or not participants:
+        raise ValueError("Передай список учасників матчу.")
+
+    required = {
+        "player_id", "team", "position",
+        "mu_before", "mu_after", "sigma_before", "sigma_after",
+    }
+    player_ids = set()
+    team_counts = {"A": 0, "B": 0}
+
+    for player in participants:
+        if not isinstance(player, dict) or not required.issubset(player):
+            raise ValueError("В одного з учасників бракує потрібних даних.")
+
+        player_id = player["player_id"]
+        team = player["team"]
+        position = player["position"]
+
+        if type(player_id) is not int or player_id < 1:
+            raise ValueError("Некоректний id гравця.")
+        if player_id in player_ids:
+            raise ValueError("Гравець не може двічі брати участь в одному матчі.")
+        if team not in {"A", "B"}:
+            raise ValueError("Команда має бути 'A' або 'B'.")
+        if position not in POSITIONS:
+            raise ValueError("Невідома позиція гравця.")
+
+        player_ids.add(player_id)
+        team_counts[team] += 1
+
+        for field in ("mu_before", "mu_after", "sigma_before", "sigma_after"):
+            value = player[field]
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ValueError(f"{field} має бути скінченним числом.")
+
+        if player["sigma_before"] < 2 or player["sigma_after"] < 2:
+            raise ValueError("σ не може бути менше 2.")
+
+    if team_counts["A"] == 0 or team_counts["B"] == 0:
+        raise ValueError("У матчі мають бути гравці обох команд.")
+    if team_counts["A"] != team_counts["B"]:
+        raise ValueError("У командах має бути однакова кількість гравців.")
+
+    connection = sqlite3.connect(DB_PATH)
+
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+
+        with connection:
+            if played_at is None:
+                cursor = connection.execute(
+                    "INSERT INTO matches (winner, p_a) VALUES (?, ?)",
+                    (winner, p_a),
+                )
+            else:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO matches (played_at, winner, p_a)
+                    VALUES (?, ?, ?)
+                    """,
+                    (played_at, winner, p_a),
+                )
+
+            match_id = cursor.lastrowid
+
+            connection.executemany(
+                """
+                INSERT INTO match_players (
+                    match_id, player_id, team, position,
+                    mu_before, mu_after, sigma_before, sigma_after
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        match_id,
+                        player["player_id"],
+                        player["team"],
+                        player["position"],
+                        player["mu_before"],
+                        player["mu_after"],
+                        player["sigma_before"],
+                        player["sigma_after"],
+                    )
+                    for player in participants
+                ],
+            )
+
+        return match_id
+    finally:
+        connection.close()
 
