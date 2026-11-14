@@ -2,6 +2,14 @@ from pathlib import Path
 import sqlite3
 import math
 
+from core.rating import (
+    team_strength,
+    win_probability,
+    update_mu,
+    update_sigma,
+    update_match_stats,
+)
+
 DB_PATH = Path(__file__).resolve().parent.parent / "fairset.db"
 
 
@@ -313,3 +321,181 @@ def save_match(winner, p_a, participants, played_at=None):
     finally:
         connection.close()
 
+
+def record_completed_match(match):
+    if not match.is_completed or match.winner not in {"A", "B"}:
+        raise ValueError("Спочатку потрібно завершити матч і вказати переможця.")
+
+    team_a = match.teams.get("A", [])
+    team_b = match.teams.get("B", [])
+
+    if not team_a or not team_b or len(team_a) != len(team_b):
+        raise ValueError("Обидві команди мають бути сформовані та мати однаковий розмір.")
+
+    team_size = len(team_a)
+    strength_a = team_strength(member["player"]["mu"] for member in team_a)
+    strength_b = team_strength(member["player"]["mu"] for member in team_b)
+
+    p_a = (
+        match.p_a
+        if match.p_a is not None
+        else win_probability(strength_a, strength_b, team_size=team_size)
+    )
+    match.p_a = p_a
+
+    played_at_str = (
+        match.played_at.strftime("%Y-%m-%d %H:%M:%S")
+        if hasattr(match.played_at, "strftime")
+        else str(match.played_at)
+    )
+
+    participants_records = []
+    updated_players = []
+
+    for team_key, expected_prob in (("A", p_a), ("B", 1.0 - p_a)):
+        won = match.winner == team_key
+        result_numeric = 1 if won else 0
+
+        for member in match.teams[team_key]:
+            player = member["player"]
+            position = member["position"]
+
+            mu_before = float(player["mu"])
+            sigma_before = float(player["sigma"])
+
+            mu_after = update_mu(mu_before, sigma_before, result_numeric, expected_prob)
+            sigma_after = update_sigma(sigma_before)
+
+            new_games, new_wins, new_losses = update_match_stats(
+                player["games"],
+                player["wins"],
+                player["losses"],
+                won,
+            )
+
+            participants_records.append({
+                "player_id": player["id"],
+                "team": team_key,
+                "position": position,
+                "mu_before": mu_before,
+                "mu_after": mu_after,
+                "sigma_before": sigma_before,
+                "sigma_after": sigma_after,
+            })
+
+            updated_players.append({
+                "id": player["id"],
+                "mu": mu_after,
+                "sigma": sigma_after,
+                "games": new_games,
+                "wins": new_wins,
+                "losses": new_losses,
+            })
+
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+
+        with connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO matches (played_at, winner, p_a)
+                VALUES (?, ?, ?)
+                """,
+                (played_at_str, match.winner, p_a),
+            )
+            match_id = cursor.lastrowid
+
+            connection.executemany(
+                """
+                INSERT INTO match_players (
+                    match_id, player_id, team, position,
+                    mu_before, mu_after, sigma_before, sigma_after
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        match_id,
+                        p["player_id"],
+                        p["team"],
+                        p["position"],
+                        p["mu_before"],
+                        p["mu_after"],
+                        p["sigma_before"],
+                        p["sigma_after"],
+                    )
+                    for p in participants_records
+                ],
+            )
+
+            for upd in updated_players:
+                cursor = connection.execute(
+                    """
+                    UPDATE players
+                    SET mu = ?, sigma = ?, games = ?, wins = ?, losses = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        upd["mu"],
+                        upd["sigma"],
+                        upd["games"],
+                        upd["wins"],
+                        upd["losses"],
+                        upd["id"],
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise LookupError(f"Гравця з id {upd['id']} не знайдено.")
+
+        match.id = match_id
+        return match_id
+    finally:
+        connection.close()
+
+
+def get_matches():
+    connection = sqlite3.connect(DB_PATH)
+    connection.row_factory = sqlite3.Row
+
+    try:
+        match_rows = connection.execute(
+            """
+            SELECT id, played_at, winner, p_a
+            FROM matches
+            ORDER BY id DESC
+            """
+        ).fetchall()
+
+        matches = []
+        for row in match_rows:
+            match_dict = dict(row)
+            players_rows = connection.execute(
+                """
+                SELECT
+                    mp.player_id,
+                    p.name,
+                    mp.team,
+                    mp.position,
+                    mp.mu_before,
+                    mp.mu_after,
+                    mp.sigma_before,
+                    mp.sigma_after
+                FROM match_players mp
+                JOIN players p ON p.id = mp.player_id
+                WHERE mp.match_id = ?
+                ORDER BY mp.team, mp.player_id
+                """,
+                (match_dict["id"],),
+            ).fetchall()
+
+            match_dict["teams"] = {"A": [], "B": []}
+            for p_row in players_rows:
+                p_data = dict(p_row)
+                match_dict["teams"][p_data["team"]].append(p_data)
+
+            matches.append(match_dict)
+
+        return matches
+    finally:
+        connection.close()
