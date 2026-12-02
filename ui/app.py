@@ -1,5 +1,1078 @@
 import flet as ft
+from core.database import (
+    add_player,
+    create_database,
+    get_matches,
+    get_players,
+    record_completed_match,
+)
+from core.models import Match
+from core.team_balancer import balance_teams, improve_teams_with_swaps
+
+POSITION_LABELS = {
+    "SETTER": "Зв'язуючий (SETTER)",
+    "OUTSIDE": "Догравальник (OUTSIDE)",
+    "MIDDLE": "Центральний (MIDDLE)",
+    "OPPOSITE": "Діагональний (OPPOSITE)",
+    "LIBERO": "Ліберо (LIBERO)",
+}
+
+POSITION_SHORT = {
+    "SETTER": "Зв'язуючий",
+    "OUTSIDE": "Догравальник",
+    "MIDDLE": "Центральний",
+    "OPPOSITE": "Діагональний",
+    "LIBERO": "Ліберо",
+}
+
+BG_GLASS = "#101D424D"  # 30% прозорості для "скляного" ефекту
+BG_GLASS_ALT = "#1E293B80"  # 50% прозорості
+BORDER_GLASS = "#38BDF82D"  # Тонка напівпрозора рамка
+BORDER_ACTIVE = "#F5B700"  # Золотистий фокус
+ACCENT_GOLD = "#F5B700"
+ACCENT_SKY = "#38BDF8"
+TEXT_PRIMARY = "#F8FAFC"
+TEXT_MUTED = "#94A3B8"
+SUCCESS_GREEN = "#22C55E"
+DANGER_RED = "#F87171"
+
+
+def glass_card(content, padding=18, border_color=BORDER_GLASS):
+    return ft.Container(
+        padding=padding,
+        border_radius=16,
+        bgcolor=BG_GLASS,
+        border=ft.Border.all(1.2, border_color),
+        blur=ft.Blur(12, 12),
+        content=content,
+    )
+
+
+def section_title(title: str, badge_text: str | None = None):
+    controls = [
+        ft.Container(
+            width=5,
+            height=26,
+            border_radius=3,
+            bgcolor=ACCENT_GOLD,
+        ),
+        ft.Text(title, size=24, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
+    ]
+    row_controls = [ft.Row(spacing=10, controls=controls)]
+    if badge_text:
+        row_controls.append(
+            ft.Container(
+                padding=ft.Padding(left=14, right=14, top=5, bottom=5),
+                border_radius=20,
+                bgcolor=BG_GLASS_ALT,
+                border=ft.Border.all(1, BORDER_GLASS),
+                blur=ft.Blur(8, 8),
+                content=ft.Text(
+                    badge_text,
+                    size=13,
+                    weight=ft.FontWeight.W_600,
+                    color=ACCENT_GOLD,
+                ),
+            )
+        )
+    return ft.Row(
+        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        controls=row_controls,
+    )
+
 
 def app(page: ft.Page):
-    page.title = "FairSet"
-    page.add(ft.Text("FairSet працює!", size = 24))
+    create_database()
+
+    page.title = "FairSet — Формування волейбольних команд"
+    page.window.width = 1180
+    page.window.height = 790
+    page.padding = 0
+    page.bgcolor = "#050914"
+    page.theme_mode = ft.ThemeMode.DARK
+    page.theme = ft.Theme(
+        color_scheme_seed=ACCENT_GOLD,
+        font_family="Segoe UI",
+    )
+    page.scroll = ft.ScrollMode.AUTO
+
+    content_area = ft.Container(
+        expand=True,
+        padding=ft.Padding(left=24, right=24, top=14, bottom=24),
+    )
+
+    def open_player_stats_dialog(player: dict):
+        games = player["games"]
+        wins = player["wins"]
+        losses = player["losses"]
+        win_rate = f"{(player['wins'] / player['games'] * 100):.0f}%" if player["games"] > 0 else "—"
+
+        primary = POSITION_LABELS.get(player["primary_position"], player["primary_position"])
+        secondary = (
+            POSITION_LABELS.get(player["secondary_position"], player["secondary_position"])
+            if player["secondary_position"]
+            else "Не вказано"
+        )
+
+        def close_dialog(e):
+            dialog.open = False
+            page.update()
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            bgcolor="#0E172A",
+            surface_tint_color="#0E172A",
+            title=ft.Row(
+                spacing=10,
+                controls=[
+                    ft.Icon(ft.Icons.PERSON, color=ACCENT_GOLD),
+                    ft.Text(
+                        f"Статистика гравця: {player['name']}",
+                        weight=ft.FontWeight.BOLD,
+                        color=TEXT_PRIMARY,
+                    ),
+                ],
+            ),
+            content=ft.Container(
+                width=430,
+                content=ft.Column(
+                    tight=True,
+                    spacing=10,
+                    controls=[
+                        ft.Divider(color=BORDER_GLASS),
+                        ft.Text(f"ID гравця: {player['id']}", color=TEXT_MUTED),
+                        ft.Text(f"Основна позиція: {primary}", color=TEXT_PRIMARY),
+                        ft.Text(f"Додаткова позиція: {secondary}", color=TEXT_PRIMARY),
+                        ft.Text(f"Стартовий рівень (1–10): {player['declared_level']}", color=TEXT_PRIMARY),
+                        ft.Divider(color=BORDER_GLASS),
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_AROUND,
+                            controls=[
+                                ft.Column(
+                                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                                    controls=[
+                                        ft.Text("Поточний рейтинг", size=12, color=TEXT_MUTED),
+                                        ft.Text(
+                                            f"{player['mu']:.1f}",
+                                            size=22,
+                                            weight=ft.FontWeight.BOLD,
+                                            color=ACCENT_GOLD,
+                                        ),
+                                    ],
+                                ),
+                                ft.Column(
+                                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                                    controls=[
+                                        ft.Text("Похибка оцінки (σ)", size=12, color=TEXT_MUTED),
+                                        ft.Text(
+                                            f"{player['sigma']:.2f}",
+                                            size=22,
+                                            weight=ft.FontWeight.BOLD,
+                                            color=ACCENT_SKY,
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                        ft.Divider(color=BORDER_GLASS),
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_AROUND,
+                            controls=[
+                                ft.Column(
+                                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                                    controls=[
+                                        ft.Text("Матчів", size=12, color=TEXT_MUTED),
+                                        ft.Text(str(games), size=18, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
+                                    ],
+                                ),
+                                ft.Column(
+                                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                                    controls=[
+                                        ft.Text("Перемог", size=12, color=TEXT_MUTED),
+                                        ft.Text(
+                                            str(wins),
+                                            size=18,
+                                            weight=ft.FontWeight.BOLD,
+                                            color=SUCCESS_GREEN,
+                                        ),
+                                    ],
+                                ),
+                                ft.Column(
+                                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                                    controls=[
+                                        ft.Text("Поразок", size=12, color=TEXT_MUTED),
+                                        ft.Text(
+                                            str(losses),
+                                            size=18,
+                                            weight=ft.FontWeight.BOLD,
+                                            color=DANGER_RED,
+                                        ),
+                                    ],
+                                ),
+                                ft.Column(
+                                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                                    controls=[
+                                        ft.Text("Ефективність", size=12, color=TEXT_MUTED),
+                                        ft.Text(win_rate, size=18, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
+                                    ],
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+            ),
+            actions=[
+                ft.TextButton(
+                    "Закрити",
+                    style=ft.ButtonStyle(color=ACCENT_GOLD),
+                    on_click=close_dialog,
+                ),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+
+        page.overlay.append(dialog)
+        dialog.open = True
+        page.update()
+
+    def show_players_view():
+        name_field = ft.TextField(
+            label="Ім'я гравця",
+            hint_text="Наприклад: Олена",
+            width=220,
+            bgcolor="#0A0F1D80",
+            border_color=BORDER_GLASS,
+            focused_border_color=BORDER_ACTIVE,
+        )
+
+        primary_dropdown = ft.Dropdown(
+            label="Основна позиція",
+            width=235,
+            bgcolor="#0A0F1D80",
+            border_color=BORDER_GLASS,
+            focused_border_color=BORDER_ACTIVE,
+            options=[
+                ft.dropdown.Option(key=code, text=label)
+                for code, label in POSITION_LABELS.items()
+            ],
+        )
+
+        secondary_dropdown = ft.Dropdown(
+            label="Додаткова позиція",
+            width=255,
+            value="",
+            bgcolor="#0A0F1D80",
+            border_color=BORDER_GLASS,
+            focused_border_color=BORDER_ACTIVE,
+            options=[ft.dropdown.Option(key="", text="Немає")]
+            + [
+                ft.dropdown.Option(key=code, text=label)
+                for code, label in POSITION_LABELS.items()
+            ],
+        )
+
+        level_dropdown = ft.Dropdown(
+            label="Рівень (1–10)",
+            width=140,
+            value="5",
+            bgcolor="#0A0F1D80",
+            border_color=BORDER_GLASS,
+            focused_border_color=BORDER_ACTIVE,
+            options=[
+                ft.dropdown.Option(key=str(lvl), text=str(lvl))
+                for lvl in range(1, 11)
+            ],
+        )
+
+        status_text = ft.Text("", size=13)
+
+        def handle_add_player(e):
+            name = (name_field.value or "").strip()
+            primary = primary_dropdown.value
+            secondary = secondary_dropdown.value or None
+            level = int(level_dropdown.value or 5)
+
+            if not name:
+                status_text.value = "Введіть ім'я гравця."
+                status_text.color = DANGER_RED
+                page.update()
+                return
+
+            if not primary:
+                status_text.value = "Оберіть основну позицію."
+                status_text.color = DANGER_RED
+                page.update()
+                return
+
+            try:
+                add_player(
+                    name=name,
+                    primary_position=primary,
+                    declared_level=level,
+                    secondary_position=secondary,
+                )
+            except ValueError as err:
+                status_text.value = str(err)
+                status_text.color = DANGER_RED
+                page.update()
+                return
+
+            show_players_view()
+
+        add_form_card = glass_card(
+            ft.Column(
+                spacing=12,
+                controls=[
+                    ft.Row(
+                        spacing=8,
+                        controls=[
+                            ft.Icon(ft.Icons.PERSON_ADD_ALT_1, size=18, color=ACCENT_GOLD),
+                            ft.Text("Додати нового гравця", size=16, weight=ft.FontWeight.W_600, color=TEXT_PRIMARY),
+                        ],
+                    ),
+                    ft.Row(
+                        wrap=True,
+                        spacing=12,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            name_field,
+                            primary_dropdown,
+                            secondary_dropdown,
+                            level_dropdown,
+                            ft.FilledButton(
+                                "Додати",
+                                icon=ft.Icons.PERSON_ADD,
+                                style=ft.ButtonStyle(
+                                    bgcolor=ACCENT_GOLD,
+                                    color="#000000",
+                                    text_style=ft.TextStyle(weight=ft.FontWeight.BOLD),
+                                ),
+                                on_click=handle_add_player,
+                            ),
+                        ],
+                    ),
+                    status_text,
+                ],
+            )
+        )
+
+        players = get_players()
+
+        if not players:
+            players_widget = glass_card(
+                ft.Text(
+                    "У базі даних поки немає жодного гравця. Додайте учасників вище, щоб розпочати гру!",
+                    size=15,
+                    color=TEXT_MUTED,
+                )
+            )
+        else:
+            rows = []
+            for p in players:
+                primary = POSITION_LABELS.get(p["primary_position"], p["primary_position"])
+                secondary = (
+                    POSITION_LABELS.get(p["secondary_position"], p["secondary_position"])
+                    if p["secondary_position"]
+                    else "—"
+                )
+                win_rate = f"{(p['wins'] / p['games'] * 100):.0f}%" if p["games"] > 0 else "—"
+                matches_summary = f"{p['games']} ({p['wins']} / {p['losses']})"
+
+                rows.append(
+                    ft.DataRow(
+                        cells=[
+                            ft.DataCell(ft.Text(str(p["id"]), color=TEXT_MUTED)),
+                            ft.DataCell(ft.Text(p["name"], weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY)),
+                            ft.DataCell(ft.Text(primary, color=TEXT_PRIMARY)),
+                            ft.DataCell(ft.Text(secondary, color=TEXT_MUTED)),
+                            ft.DataCell(
+                                ft.Text(
+                                    f"{p['mu']:.1f}",
+                                    weight=ft.FontWeight.BOLD,
+                                    color=ACCENT_GOLD,
+                                )
+                            ),
+                            ft.DataCell(ft.Text(f"{p['sigma']:.2f}", color=ACCENT_SKY)),
+                            ft.DataCell(ft.Text(matches_summary, color=TEXT_PRIMARY)),
+                            ft.DataCell(ft.Text(win_rate, weight=ft.FontWeight.W_600, color=TEXT_PRIMARY)),
+                            ft.DataCell(
+                                ft.IconButton(
+                                    icon=ft.Icons.BAR_CHART,
+                                    icon_color=ACCENT_GOLD,
+                                    tooltip="Детальна статистика",
+                                    on_click=lambda e, pl=p: open_player_stats_dialog(pl),
+                                )
+                            ),
+                        ]
+                    )
+                )
+
+            players_widget = glass_card(
+                ft.DataTable(
+                    width=1120,
+                    heading_row_color="#1E293B40",
+                    divider_thickness=1,
+                    columns=[
+                        ft.DataColumn(ft.Text("ID", color=TEXT_MUTED, weight=ft.FontWeight.BOLD)),
+                        ft.DataColumn(ft.Text("Ім'я", color=TEXT_PRIMARY, weight=ft.FontWeight.BOLD)),
+                        ft.DataColumn(ft.Text("Основна позиція", color=TEXT_PRIMARY, weight=ft.FontWeight.BOLD)),
+                        ft.DataColumn(ft.Text("Додаткова позиція", color=TEXT_PRIMARY, weight=ft.FontWeight.BOLD)),
+                        ft.DataColumn(ft.Text("Рейтинг", color=ACCENT_GOLD, weight=ft.FontWeight.BOLD)),
+                        ft.DataColumn(ft.Text("Похибка", color=ACCENT_SKY, weight=ft.FontWeight.BOLD)),
+                        ft.DataColumn(ft.Text("Матчі (П / Пр)", color=TEXT_PRIMARY, weight=ft.FontWeight.BOLD)),
+                        ft.DataColumn(ft.Text("Ефективність", color=TEXT_PRIMARY, weight=ft.FontWeight.BOLD)),
+                        ft.DataColumn(ft.Text("Деталі", color=TEXT_PRIMARY, weight=ft.FontWeight.BOLD)),
+                    ],
+                    rows=rows,
+                ),
+                padding=0,
+            )
+
+        content_area.content = ft.Column(
+            spacing=16,
+            controls=[
+                section_title("Склад клубу та рейтинги", f"Гравців у базі: {len(players)}"),
+                add_form_card,
+                players_widget,
+            ],
+        )
+        page.update()
+
+    def show_team_builder_view():
+        players = get_players()
+        selected_ids: set[int] = set()
+        current_teams: dict | None = None
+
+        team_size_dropdown = ft.Dropdown(
+            label="Формат команд",
+            width=240,
+            value="2",
+            bgcolor="#0A0F1D80",
+            border_color=BORDER_GLASS,
+            focused_border_color=BORDER_ACTIVE,
+            options=[
+                ft.dropdown.Option(key="2", text="2 × 2 (пляжний / міні)"),
+                ft.dropdown.Option(key="3", text="3 × 3"),
+                ft.dropdown.Option(key="4", text="4 × 4"),
+                ft.dropdown.Option(key="6", text="6 × 6 (класичний)"),
+            ],
+        )
+
+        selection_counter = ft.Text(size=14, weight=ft.FontWeight.BOLD)
+        build_status = ft.Text("", size=14, weight=ft.FontWeight.W_600)
+        teams_result_container = ft.Container()
+        checkboxes: list[ft.Checkbox] = []
+
+        def update_selection_counter():
+            team_size = int(team_size_dropdown.value or 2)
+            required = team_size * 2
+            count = len(selected_ids)
+            selection_counter.value = f"Обрано гравців: {count} із {required} необхідних"
+            if count == required:
+                selection_counter.color = SUCCESS_GREEN
+            elif count > required:
+                selection_counter.color = DANGER_RED
+            else:
+                selection_counter.color = ACCENT_GOLD
+
+        def on_checkbox_change(e, player_id: int):
+            if e.control.value:
+                selected_ids.add(player_id)
+            else:
+                selected_ids.discard(player_id)
+            update_selection_counter()
+            page.update()
+
+        def on_team_size_change(e):
+            update_selection_counter()
+            page.update()
+
+        def select_all_players(e):
+            for cb, p in zip(checkboxes, players):
+                cb.value = True
+                selected_ids.add(p["id"])
+            update_selection_counter()
+            page.update()
+
+        def clear_selection(e):
+            for cb in checkboxes:
+                cb.value = False
+            selected_ids.clear()
+            update_selection_counter()
+            page.update()
+
+        def render_teams_cards(teams_data: dict):
+            roster_a = teams_data["A"]
+            roster_b = teams_data["B"]
+
+            sum_a = sum(m["player"]["mu"] for m in roster_a)
+            sum_b = sum(m["player"]["mu"] for m in roster_b)
+            avg_a = sum_a / len(roster_a) if roster_a else 0.0
+            avg_b = sum_b / len(roster_b) if roster_b else 0.0
+            rating_diff = abs(sum_a - sum_b)
+
+            match_status_text = ft.Text("", size=14, weight=ft.FontWeight.W_600)
+
+            def handle_save_winner(winner: str):
+                try:
+                    match_obj = Match(teams=teams_data)
+                    match_obj.winner = winner
+                    record_completed_match(match_obj)
+                except Exception as err:
+                    match_status_text.value = f"Помилка збереження матчу: {err}"
+                    match_status_text.color = DANGER_RED
+                    page.update()
+                    return
+
+                btn_win_a.disabled = True
+                btn_win_b.disabled = True
+                winner_label = "Команда A" if winner == "A" else "Команда B"
+                match_status_text.value = (
+                    f"Результат збережено! Перемогла {winner_label}. Рейтинги гравців оновлено."
+                )
+                match_status_text.color = SUCCESS_GREEN
+                page.update()
+
+            def build_team_column(
+                title: str,
+                roster: list[dict],
+                total_rating: float,
+                mean_rating: float,
+                accent_color: str,
+            ):
+                player_rows = []
+                for idx, member in enumerate(roster, start=1):
+                    p = member["player"]
+                    assigned_pos = member.get("position", p["primary_position"])
+                    pos_label = POSITION_SHORT.get(assigned_pos, assigned_pos)
+
+                    player_rows.append(
+                        ft.Container(
+                            padding=ft.Padding(left=12, right=12, top=8, bottom=8),
+                            border_radius=8,
+                            bgcolor="#0A0F1D80",
+                            border=ft.Border.all(1, BORDER_GLASS),
+                            content=ft.Row(
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                controls=[
+                                    ft.Text(f"{idx}. {p['name']}", weight=ft.FontWeight.W_600, color=TEXT_PRIMARY),
+                                    ft.Text(
+                                        f"{pos_label}  •  Рейтинг: {p['mu']:.1f}",
+                                        size=13,
+                                        color=TEXT_MUTED,
+                                    ),
+                                ],
+                            ),
+                        )
+                    )
+
+                return ft.Container(
+                    expand=True,
+                    padding=16,
+                    border_radius=12,
+                    bgcolor="#1E293B40",
+                    border=ft.Border.all(1.5, accent_color),
+                    content=ft.Column(
+                        spacing=10,
+                        controls=[
+                            ft.Row(
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                controls=[
+                                    ft.Row(
+                                        spacing=8,
+                                        controls=[
+                                            ft.Icon(ft.Icons.SHIELD, size=20, color=accent_color),
+                                            ft.Text(title, size=18, weight=ft.FontWeight.BOLD, color=accent_color),
+                                        ],
+                                    ),
+                                    ft.Text(
+                                        f"Загальний рейтинг: {total_rating:.1f} (сер. {mean_rating:.1f})",
+                                        size=13,
+                                        weight=ft.FontWeight.W_600,
+                                        color=TEXT_PRIMARY,
+                                    ),
+                                ],
+                            ),
+                            ft.Divider(color=BORDER_GLASS),
+                            ft.Column(spacing=6, controls=player_rows),
+                        ],
+                    ),
+                )
+
+            btn_win_a = ft.FilledButton(
+                "Перемогла Команда A",
+                icon=ft.Icons.EMOJI_EVENTS,
+                style=ft.ButtonStyle(
+                    bgcolor=ACCENT_SKY,
+                    color="#000000",
+                    text_style=ft.TextStyle(weight=ft.FontWeight.BOLD),
+                ),
+                on_click=lambda e: handle_save_winner("A"),
+            )
+            btn_win_b = ft.FilledButton(
+                "Перемогла Команда B",
+                icon=ft.Icons.EMOJI_EVENTS,
+                style=ft.ButtonStyle(
+                    bgcolor=ACCENT_GOLD,
+                    color="#000000",
+                    text_style=ft.TextStyle(weight=ft.FontWeight.BOLD),
+                ),
+                on_click=lambda e: handle_save_winner("B"),
+            )
+
+            return glass_card(
+                ft.Column(
+                    spacing=14,
+                    controls=[
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            wrap=True,
+                            controls=[
+                                ft.Text("3. Сформовані склади команд", size=16, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
+                                ft.Container(
+                                    padding=ft.Padding(left=10, right=10, top=4, bottom=4),
+                                    border_radius=16,
+                                    bgcolor="#0A0F1D80",
+                                    border=ft.Border.all(1, BORDER_GLASS),
+                                    content=ft.Text(
+                                        f"Різниця в рейтингу: {rating_diff:.1f}",
+                                        size=13,
+                                        weight=ft.FontWeight.BOLD,
+                                        color=ACCENT_GOLD,
+                                    ),
+                                ),
+                            ],
+                        ),
+                        ft.Row(
+                            spacing=16,
+                            vertical_alignment=ft.CrossAxisAlignment.START,
+                            controls=[
+                                build_team_column("Команда A", roster_a, sum_a, avg_a, ACCENT_SKY),
+                                build_team_column("Команда B", roster_b, sum_b, avg_b, ACCENT_GOLD),
+                            ],
+                        ),
+                        ft.Divider(color=BORDER_GLASS),
+                        ft.Text("Зафіксувати результат матчу:", size=14, weight=ft.FontWeight.W_600, color=TEXT_PRIMARY),
+                        ft.Row(
+                            spacing=12,
+                            wrap=True,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            controls=[
+                                btn_win_a,
+                                btn_win_b,
+                                match_status_text,
+                            ],
+                        ),
+                    ],
+                )
+            )
+
+        def handle_build_teams(e):
+            nonlocal current_teams
+            team_size = int(team_size_dropdown.value or 2)
+            required = team_size * 2
+
+            if len(selected_ids) != required:
+                build_status.value = (
+                    f"Для формату {team_size}×{team_size} потрібно обрати рівно {required} гравців "
+                    f"(зараз обрано {len(selected_ids)})."
+                )
+                build_status.color = DANGER_RED
+                teams_result_container.content = None
+                page.update()
+                return
+
+            selected_players = [p for p in players if p["id"] in selected_ids]
+
+            try:
+                initial_teams = balance_teams(selected_players, team_size=team_size)
+                current_teams = improve_teams_with_swaps(initial_teams)
+            except ValueError as err:
+                build_status.value = str(err)
+                build_status.color = DANGER_RED
+                teams_result_container.content = None
+                page.update()
+                return
+
+            build_status.value = "Збалансовані команди успішно сформовано!"
+            build_status.color = SUCCESS_GREEN
+            teams_result_container.content = render_teams_cards(current_teams)
+            page.update()
+
+        team_size_dropdown.on_change = on_team_size_change
+        update_selection_counter()
+
+        if not players:
+            players_selector_widget = ft.Text(
+                "У базі даних ще немає гравців. Спочатку додайте їх на вкладці «Гравці».",
+                color=TEXT_MUTED,
+            )
+        else:
+            player_items = []
+            for p in players:
+                pos_text = POSITION_SHORT.get(p["primary_position"], p["primary_position"])
+                if p["secondary_position"]:
+                    sec_short = POSITION_SHORT.get(p["secondary_position"], p["secondary_position"])
+                    pos_text += f" / {sec_short}"
+
+                cb = ft.Checkbox(
+                    label=f"{p['name']}  •  {pos_text}  •  Рейтинг: {p['mu']:.1f}",
+                    value=False,
+                    active_color=ACCENT_GOLD,
+                    check_color="#000000",
+                    on_change=lambda e, pid=p["id"]: on_checkbox_change(e, pid),
+                )
+                checkboxes.append(cb)
+                player_items.append(
+                    ft.Container(
+                        padding=ft.Padding(left=8, right=8, top=2, bottom=2),
+                        border_radius=8,
+                        bgcolor="#0A0F1D80",
+                        content=cb,
+                    )
+                )
+
+            players_selector_widget = ft.Column(
+                spacing=10,
+                controls=[
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        wrap=True,
+                        controls=[
+                            selection_counter,
+                            ft.Row(
+                                spacing=8,
+                                controls=[
+                                    ft.OutlinedButton(
+                                        "Обрати всіх",
+                                        icon=ft.Icons.SELECT_ALL,
+                                        style=ft.ButtonStyle(color=ACCENT_SKY),
+                                        on_click=select_all_players,
+                                    ),
+                                    ft.OutlinedButton(
+                                        "Очистити",
+                                        icon=ft.Icons.CLEAR_ALL,
+                                        style=ft.ButtonStyle(color=TEXT_MUTED),
+                                        on_click=clear_selection,
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+                    ft.Divider(color=BORDER_GLASS),
+                    ft.Column(spacing=6, controls=player_items),
+                ],
+            )
+
+        setup_card = glass_card(
+            ft.Column(
+                spacing=12,
+                controls=[
+                    ft.Text("1. Налаштування формату матчу", size=16, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
+                    ft.Row(
+                        spacing=16,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            team_size_dropdown,
+                            ft.Text(
+                                "Оберіть розмір однієї команди (для гри потрібно вдвічі більше гравців).",
+                                size=13,
+                                color=TEXT_MUTED,
+                            ),
+                        ],
+                    ),
+                ],
+            )
+        )
+
+        selection_card = glass_card(
+            ft.Column(
+                spacing=12,
+                controls=[
+                    ft.Text("2. Вибір учасників матчу", size=16, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
+                    players_selector_widget,
+                    ft.Divider(color=BORDER_GLASS),
+                    ft.Row(
+                        spacing=14,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            ft.FilledButton(
+                                "Сформувати команди",
+                                icon=ft.Icons.AUTO_AWESOME,
+                                style=ft.ButtonStyle(
+                                    bgcolor=ACCENT_GOLD,
+                                    color="#000000",
+                                    text_style=ft.TextStyle(weight=ft.FontWeight.BOLD),
+                                ),
+                                on_click=handle_build_teams,
+                            ),
+                            build_status,
+                        ],
+                    ),
+                ],
+            )
+        )
+
+        content_area.content = ft.Column(
+            spacing=16,
+            controls=[
+                section_title("Формування команд", "Баланс сил і позицій"),
+                setup_card,
+                selection_card,
+                teams_result_container,
+            ],
+        )
+        page.update()
+
+    def show_history_view():
+        matches = get_matches()
+
+        if not matches:
+            history_widget = glass_card(
+                ft.Text(
+                    "Історія матчів порожня. Сформуйте команди на вкладці «Команди» та зафіксуйте результат гри.",
+                    size=15,
+                    color=TEXT_MUTED,
+                )
+            )
+        else:
+            match_cards = []
+            for m in matches:
+                winner = m["winner"]
+                winner_text = "Перемогла Команда A" if winner == "A" else "Перемогла Команда B"
+                winner_color = ACCENT_SKY if winner == "A" else ACCENT_GOLD
+
+                p_a = m.get("p_a")
+                if p_a is not None:
+                    prob_text = f"Прогноз перед грою: {p_a * 100:.0f}% vs {(1 - p_a) * 100:.0f}%"
+                else:
+                    prob_text = ""
+
+                def build_history_team_box(title: str, team_key: str, is_winner: bool):
+                    roster = m["teams"].get(team_key, [])
+                    rows = []
+                    for idx, p in enumerate(roster, start=1):
+                        pos_label = POSITION_SHORT.get(p["position"], p["position"])
+                        mu_before = p["mu_before"]
+                        mu_after = p["mu_after"]
+
+                        if mu_after is not None:
+                            delta = mu_after - mu_before
+                            sign = "+" if delta >= 0 else ""
+                            delta_str = f"{sign}{delta:.1f}"
+                            delta_color = SUCCESS_GREEN if delta >= 0 else DANGER_RED
+                            rating_widget = ft.Row(
+                                spacing=6,
+                                controls=[
+                                    ft.Text(
+                                        f"{pos_label}  •  Рейтинг: {mu_after:.1f}",
+                                        size=13,
+                                        color=TEXT_MUTED,
+                                    ),
+                                    ft.Text(
+                                        f"({delta_str})",
+                                        size=13,
+                                        weight=ft.FontWeight.BOLD,
+                                        color=delta_color,
+                                    ),
+                                ],
+                            )
+                        else:
+                            rating_widget = ft.Text(
+                                f"{pos_label}  •  Рейтинг: {mu_before:.1f}",
+                                size=13,
+                                color=TEXT_MUTED,
+                            )
+
+                        rows.append(
+                            ft.Container(
+                                padding=ft.Padding(left=10, right=10, top=6, bottom=6),
+                                border_radius=8,
+                                bgcolor="#0A0F1D80",
+                                content=ft.Row(
+                                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                    controls=[
+                                        ft.Text(f"{idx}. {p['name']}", weight=ft.FontWeight.W_600, color=TEXT_PRIMARY),
+                                        rating_widget,
+                                    ],
+                                ),
+                            )
+                        )
+
+                    border_color = SUCCESS_GREEN if is_winner else BORDER_GLASS
+
+                    header_controls = [
+                        ft.Text(
+                            title,
+                            size=15,
+                            weight=ft.FontWeight.BOLD,
+                            color=SUCCESS_GREEN if is_winner else TEXT_PRIMARY,
+                        )
+                    ]
+                    if is_winner:
+                        header_controls.append(
+                            ft.Row(
+                                spacing=4,
+                                controls=[
+                                    ft.Icon(ft.Icons.EMOJI_EVENTS, size=16, color=ACCENT_GOLD),
+                                    ft.Text(
+                                        "Переможець",
+                                        size=12,
+                                        weight=ft.FontWeight.BOLD,
+                                        color=ACCENT_GOLD,
+                                    ),
+                                ],
+                            )
+                        )
+
+                    return ft.Container(
+                        expand=True,
+                        padding=14,
+                        border_radius=10,
+                        bgcolor="#1E293B40",
+                        border=ft.Border.all(1.2 if is_winner else 1, border_color),
+                        content=ft.Column(
+                            spacing=8,
+                            controls=[
+                                ft.Row(
+                                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                    controls=header_controls,
+                                ),
+                                ft.Column(spacing=5, controls=rows),
+                            ],
+                        ),
+                    )
+
+                match_cards.append(
+                    glass_card(
+                        ft.Column(
+                            spacing=12,
+                            controls=[
+                                ft.Row(
+                                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                    wrap=True,
+                                    controls=[
+                                        ft.Row(
+                                            spacing=12,
+                                            controls=[
+                                                ft.Text(
+                                                    f"Матч #{m['id']}",
+                                                    size=17,
+                                                    weight=ft.FontWeight.BOLD,
+                                                    color=TEXT_PRIMARY,
+                                                ),
+                                                ft.Text(
+                                                    f"Дата: {m['played_at']}",
+                                                    size=13,
+                                                    color=TEXT_MUTED,
+                                                ),
+                                            ],
+                                        ),
+                                        ft.Row(
+                                            spacing=12,
+                                            controls=[
+                                                ft.Text(
+                                                    prob_text,
+                                                    size=13,
+                                                    color=TEXT_MUTED,
+                                                ),
+                                                ft.Container(
+                                                    padding=ft.Padding(left=12, right=12, top=4, bottom=4),
+                                                    border_radius=14,
+                                                    bgcolor="#0A0F1D80",
+                                                    border=ft.Border.all(1, winner_color),
+                                                    content=ft.Text(
+                                                        winner_text,
+                                                        size=13,
+                                                        weight=ft.FontWeight.BOLD,
+                                                        color=winner_color,
+                                                    ),
+                                                ),
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                                ft.Row(
+                                    spacing=14,
+                                    vertical_alignment=ft.CrossAxisAlignment.START,
+                                    controls=[
+                                        build_history_team_box("Команда A", "A", winner == "A"),
+                                        build_history_team_box("Команда B", "B", winner == "B"),
+                                    ],
+                                ),
+                            ],
+                        )
+                    )
+                )
+
+            history_widget = ft.Column(spacing=14, controls=match_cards)
+
+        content_area.content = ft.Column(
+            spacing=16,
+            controls=[
+                section_title("Історія матчів", f"Зіграно матчів: {len(matches)}"),
+                history_widget,
+            ],
+        )
+        page.update()
+
+    def on_nav_change(e):
+        selected = e.control.selected_index
+        if selected == 0:
+            show_players_view()
+        elif selected == 1:
+            show_team_builder_view()
+        elif selected == 2:
+            show_history_view()
+
+    nav_bar = ft.NavigationBar(
+        selected_index=0,
+        bgcolor="#070C1B",
+        indicator_color=ACCENT_GOLD,
+        on_change=on_nav_change,
+        destinations=[
+            ft.NavigationBarDestination(
+                icon=ft.Icons.PEOPLE_OUTLINED,
+                selected_icon=ft.Icons.PEOPLE,
+                label="Гравці",
+            ),
+            ft.NavigationBarDestination(
+                icon=ft.Icons.GROUPS_OUTLINED,
+                selected_icon=ft.Icons.GROUPS,
+                label="Команди",
+            ),
+            ft.NavigationBarDestination(
+                icon=ft.Icons.HISTORY_OUTLINED,
+                selected_icon=ft.Icons.HISTORY,
+                label="Історія матчів",
+            ),
+        ],
+    )
+
+    page.navigation_bar = nav_bar
+
+    page.add(
+        ft.Stack(
+            expand=True,
+            controls=[
+                ft.Image(
+                    src="arena_bg.png",
+                    width=1280,
+                    height=790,
+                    fit=ft.BoxFit.COVER,
+                ),
+                ft.Container(
+                    expand=True,
+                    padding=ft.Padding(top=110, bottom=0, left=0, right=0),
+                    content=ft.Column(
+                        expand=True,
+                        scroll=ft.ScrollMode.AUTO,
+                        controls=[content_area],
+                    ),
+                ),
+            ],
+        )
+    )
+
+    show_players_view()
