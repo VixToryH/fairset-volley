@@ -140,7 +140,6 @@ def app(page: ft.Page):
         dialog = ft.AlertDialog(
             modal=True,
             bgcolor="#0E172A",
-            surface_tint_color="#0E172A",
             title=ft.Row(
                 spacing=10,
                 controls=[
