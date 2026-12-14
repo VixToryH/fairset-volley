@@ -171,6 +171,32 @@ def get_players():
         connection.close()
 
 
+def delete_player(player_id: int) -> None:
+    """Видаляє гравця з бази даних, якщо він ще не брав участі у матчах."""
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        with connection:
+            match_count = connection.execute(
+                "SELECT COUNT(*) FROM match_players WHERE player_id = ?",
+                (player_id,),
+            ).fetchone()[0]
+
+            if match_count > 0:
+                raise ValueError(
+                    "Неможливо видалити гравця, який уже брав участь у зіграних матчах."
+                )
+
+            cursor = connection.execute(
+                "DELETE FROM players WHERE id = ?",
+                (player_id,),
+            )
+            if cursor.rowcount != 1:
+                raise LookupError(f"Гравця з id {player_id} не знайдено.")
+    finally:
+        connection.close()
+
+
 def update_player_stats(player_id, mu, sigma, games, wins, losses):
     if type(player_id) is not int or player_id < 1:
         raise ValueError("Некоректний id гравця.")

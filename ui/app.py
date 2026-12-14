@@ -2,6 +2,7 @@ import flet as ft
 from core.database import (
     add_player,
     create_database,
+    delete_player,
     get_matches,
     get_players,
     record_completed_match,
@@ -281,6 +282,71 @@ def app(page: ft.Page):
         dialog.open = True
         page.update()
 
+    def open_delete_player_dialog(player: dict):
+        error_text = ft.Text("", size=13, color=DANGER_RED)
+
+        def close_dialog(e):
+            dialog.open = False
+            page.update()
+
+        def confirm_delete(e):
+            try:
+                delete_player(player["id"])
+            except ValueError as err:
+                error_text.value = str(err)
+                page.update()
+                return
+
+            dialog.open = False
+            show_players_view()
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            bgcolor="#0E172A",
+            title=ft.Row(
+                spacing=10,
+                controls=[
+                    ft.Icon(ft.Icons.WARNING_AMBER_ROUNDED, color=DANGER_RED, size=24),
+                    ft.Text(
+                        "Видалити гравця?",
+                        size=18,
+                        weight=ft.FontWeight.BOLD,
+                        color=TEXT_PRIMARY,
+                    ),
+                ],
+            ),
+            content=ft.Column(
+                tight=True,
+                spacing=8,
+                controls=[
+                    ft.Text(
+                        f"Ви дійсно хочете видалити гравця «{player['name']}» із бази клубу?",
+                        size=15,
+                        color=TEXT_PRIMARY,
+                    ),
+                    error_text,
+                ],
+            ),
+            actions=[
+                ft.TextButton(
+                    "Скасувати",
+                    style=ft.ButtonStyle(color=TEXT_MUTED),
+                    on_click=close_dialog,
+                ),
+                ft.FilledButton(
+                    "Видалити",
+                    bgcolor=DANGER_RED,
+                    color="#000000",
+                    on_click=confirm_delete,
+                ),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+
+        page.overlay.append(dialog)
+        dialog.open = True
+        page.update()
+
     def show_players_view():
         mobile = is_mobile_screen()
 
@@ -471,12 +537,24 @@ def app(page: ft.Page):
                             ft.DataCell(ft.Text(matches_summary, size=14, color=TEXT_PRIMARY)),
                             ft.DataCell(ft.Text(win_rate, size=14, weight=ft.FontWeight.W_600, color=TEXT_PRIMARY)),
                             ft.DataCell(
-                                ft.IconButton(
-                                    icon=ft.Icons.BAR_CHART,
-                                    icon_size=22,
-                                    icon_color=ACCENT_GOLD,
-                                    tooltip="Детальна статистика",
-                                    on_click=lambda e, pl=p: open_player_stats_dialog(pl),
+                                ft.Row(
+                                    spacing=2,
+                                    controls=[
+                                        ft.IconButton(
+                                            icon=ft.Icons.BAR_CHART,
+                                            icon_size=21,
+                                            icon_color=ACCENT_GOLD,
+                                            tooltip="Детальна статистика",
+                                            on_click=lambda e, pl=p: open_player_stats_dialog(pl),
+                                        ),
+                                        ft.IconButton(
+                                            icon=ft.Icons.DELETE_OUTLINE,
+                                            icon_size=21,
+                                            icon_color=DANGER_RED,
+                                            tooltip="Видалити гравця",
+                                            on_click=lambda e, pl=p: open_delete_player_dialog(pl),
+                                        ),
+                                    ],
                                 )
                             ),
                         ]
@@ -498,7 +576,7 @@ def app(page: ft.Page):
                     ft.DataColumn(ft.Text("Похибка", size=14, color=ACCENT_SKY, weight=ft.FontWeight.BOLD)),
                     ft.DataColumn(ft.Text("Матчі (П / Пр)", size=14, color=TEXT_PRIMARY, weight=ft.FontWeight.BOLD)),
                     ft.DataColumn(ft.Text("Ефективність", size=14, color=TEXT_PRIMARY, weight=ft.FontWeight.BOLD)),
-                    ft.DataColumn(ft.Text("Деталі", size=14, color=TEXT_PRIMARY, weight=ft.FontWeight.BOLD)),
+                    ft.DataColumn(ft.Text("Дії", size=14, color=TEXT_PRIMARY, weight=ft.FontWeight.BOLD)),
                 ],
                 rows=rows,
             )
